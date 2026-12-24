@@ -1,0 +1,15 @@
+# GamePower / BYCX Lyra RGB 60M (USB 32c2:0015, arayüz 01: RGB kontrol)
+# Yalnızca RGB kontrol arayüzüne (if01) oturum kullanıcısı erişimi verir;
+# normal klavye arayüzüne (if00) dokunmaz.
+#
+# Not: Dosya adı systemd'nin 70-uaccess.rules dosyasından ÖNCE çalışması için
+# 69- öneki taşır; böylece TAG+="uaccess" aktif oturum kullanıcısına ACL verir.
+#
+# Kurulum:
+#   sudo cp 69-lyra-rgb.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", ENV{ID_BUS}=="", IMPORT{builtin}="usb_id"
+SUBSYSTEM=="hidraw", ENV{ID_BUS}=="usb", ENV{ID_VENDOR_ID}=="32c2", ENV{ID_MODEL_ID}=="0015", ENV{ID_USB_INTERFACE_NUM}=="01", TAG+="uaccess"
+
+# systemd/elogind olmayan sistemlerde bunun yerine aşağıdaki satırı açabilirsiniz:
+# SUBSYSTEM=="hidraw", ENV{ID_BUS}=="usb", ENV{ID_VENDOR_ID}=="32c2", ENV{ID_MODEL_ID}=="0015", ENV{ID_USB_INTERFACE_NUM}=="01", MODE="0660", GROUP="plugdev"

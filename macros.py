@@ -2,8 +2,11 @@
 import json
 import sys
 import time
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+try:
+    import tkinter as tk
+    from tkinter import ttk, messagebox, simpledialog
+except ImportError:
+    tk = ttk = messagebox = simpledialog = None
 from keyboard_view import KEY_IDS
 
 KEYS = KEY_IDS + tuple(f'F{i}' for i in range(1, 13)) + ('↑', '↓', '←', '→')
@@ -64,7 +67,8 @@ _KEYSYM_MAP = {
     'Escape': 'Esc', 'BackSpace': 'Backspace', 'Tab': 'Tab', 'ISO_Left_Tab': 'Tab',
     'Return': 'Enter', 'KP_Enter': 'Enter', 'Caps_Lock': 'Caps', 'space': 'Space',
     'Control_L': 'LCtrl', 'Control_R': 'RCtrl',
-    'Alt_L': 'Alt', 'Alt_R': 'AltGr', 'ISO_Level3_Shift': 'AltGr',
+    'Alt_L': 'Alt', 'Meta_L': 'Alt',
+    'Alt_R': 'AltGr', 'ISO_Level3_Shift': 'AltGr', 'Meta_R': 'AltGr', 'Mode_switch': 'AltGr',
     'Shift_L': 'LShift', 'Shift_R': 'RShift',
     'Super_L': 'Win', 'Super_R': 'Win', 'Win_L': 'Win', 'Win_R': 'Win',
     'Menu': 'Menu', 'Apps': 'Menu',
@@ -80,6 +84,21 @@ _CHAR_MAP = {
     'ğ': 'Ğ', 'Ğ': 'Ğ', 'ü': 'Ü', 'Ü': 'Ü', 'ş': 'Ş', 'Ş': 'Ş',
     'ı': 'I', 'İ': 'İ', 'ö': 'Ö', 'Ö': 'Ö', 'ç': 'Ç', 'Ç': 'Ç',
     '*': '*', '-': '-', ',': ',', '.': '.', '<': '<', '>': '<',
+}
+# X11/XWayland evdev+8 hardware keycodes for Turkish-Q physical keys (fallback for shifted/AltGr symbols).
+_X11_KC_MAP = {
+    9: 'Esc', 10: '1', 11: '2', 12: '3', 13: '4', 14: '5', 15: '6', 16: '7', 17: '8', 18: '9', 19: '0',
+    20: '*', 21: '-', 22: 'Backspace', 23: 'Tab',
+    24: 'Q', 25: 'W', 26: 'E', 27: 'R', 28: 'T', 29: 'Y', 30: 'U', 31: 'I', 32: 'O', 33: 'P',
+    34: 'Ğ', 35: 'Ü', 36: 'Enter', 37: 'LCtrl',
+    38: 'A', 39: 'S', 40: 'D', 41: 'F', 42: 'G', 43: 'H', 44: 'J', 45: 'K', 46: 'L',
+    47: 'Ş', 48: 'İ', 50: 'LShift', 51: ',',
+    52: 'Z', 53: 'X', 54: 'C', 55: 'V', 56: 'B', 57: 'N', 58: 'M',
+    59: 'Ö', 60: 'Ç', 61: '.', 62: 'RShift', 64: 'Alt', 65: 'Space', 66: 'Caps',
+    **{67 + i: f'F{i + 1}' for i in range(10)},
+    94: '<', 95: 'F11', 96: 'F12',
+    105: 'RCtrl', 108: 'AltGr', 111: '↑', 113: '←', 114: '→', 116: '↓',
+    133: 'Win', 134: 'Win', 135: 'Menu',
 }
 _HINT_IDLE = 'Yerel makro   ·   Tuşları listeden ekle veya ● Kayıt ile klavyeden basarak süreleriyle kaydet.'
 _HINT_REC = '●  KAYIT AÇIK   ·   Klavyeden tuşlara bas (basım ve bekleme süreleri otomatik ölçülür). Bitince ■ Kaydı durdur.'
@@ -117,10 +136,16 @@ def event_to_key(event, is_down=True, active_down=()):
             return _SC_TO_KEY[sc]
         if kc in _TR_VK_TO_KEY:
             return _TR_VK_TO_KEY[kc]
+    if sys.platform != 'win32' and ks in ('i', 'I'):
+        if kc in _X11_KC_MAP:
+            return _X11_KC_MAP[kc]
+        return 'I' if ks == 'I' else 'İ'
     if ks in _KEYSYM_MAP:
         return _KEYSYM_MAP[ks]
     if len(ks) == 1 and ('A' <= ks.upper() <= 'Z' or '0' <= ks <= '9') and ks.upper() in WIN_KEYS:
         return ks.upper()
+    if sys.platform != 'win32' and kc in _X11_KC_MAP:
+        return _X11_KC_MAP[kc]
     ch = getattr(event, 'char', '') or ''
     return _CHAR_MAP.get(ch)
 
@@ -354,8 +379,13 @@ class WinMacroHost:
             self._hwnd = None
 
 
-class MacroEditor(ttk.Frame):
+_FrameBase = ttk.Frame if ttk is not None else object
+
+
+class MacroEditor(_FrameBase):
     def __init__(self, parent, path, persist, boxes, host=None, lead_ms=1200, clock=time.monotonic):
+        if ttk is None:
+            raise RuntimeError('Tkinter is required for MacroEditor')
         super().__init__(parent, padding=(20, 12))
         self.path, self.persist = path, persist
         self.host = (WinMacroHost() if sys.platform == 'win32' else NullMacroHost()) if host is None else host

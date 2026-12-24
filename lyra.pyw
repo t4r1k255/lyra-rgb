@@ -1,17 +1,40 @@
-from macros import MacroEditor
+#!/usr/bin/env python3
 import json
-import re
-from tempfile import NamedTemporaryFile
-from keyboard_view import KeyboardView, KEY_IDS
 import os
 from pathlib import Path
-import sys
+import re
 import subprocess
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+import sys
+from tempfile import NamedTemporaryFile
+
+_APP_DIR = str(Path(__file__).resolve().parent)
+if _APP_DIR not in sys.path:
+    sys.path.insert(0, _APP_DIR)
+
+from keyboard_view import KeyboardView, KEY_IDS
 from device import PRESETS, access
 
-ROOT = Path(os.getenv('LOCALAPPDATA') or os.getenv('XDG_CONFIG_HOME') or Path.home()/'.config')
+try:
+    import tkinter as tk
+    from tkinter import ttk, messagebox, simpledialog, font as tkfont
+except ImportError as _tk_err:
+    tk = None
+    ttk = messagebox = simpledialog = tkfont = None
+    _TK_IMPORT_ERROR = _tk_err
+    MacroEditor = None
+else:
+    from macros import MacroEditor
+
+
+def _config_root():
+    if sys.platform == 'win32':
+        base = os.getenv('LOCALAPPDATA') or os.getenv('XDG_CONFIG_HOME')
+    else:
+        base = os.getenv('XDG_CONFIG_HOME')
+    return Path(base).expanduser() if base else Path.home()/'.config'
+
+
+ROOT = _config_root()
 FILE = ROOT/'LyraRGB'/'profiles.json'
 
 
@@ -60,10 +83,24 @@ def persist(path,content):
         Path(f.name).unlink(missing_ok=True)
 
 
+def _ui_font(root):
+    if sys.platform=='win32':
+        return 'Segoe UI'
+    try:
+        available=set(tkfont.families(root))
+    except Exception:
+        available=set()
+    for name in ('DejaVu Sans','Noto Sans','Liberation Sans','Cantarell','Ubuntu','Adwaita Sans'):
+        if name in available:
+            return name
+    return 'DejaVu Sans'
+
+
 class App:
     def __init__(self, root, io=access, macro_host=None, macro_lead_ms=1200):
         self.root=root
         self.io=io
+        self._font_family=_ui_font(root)
         self.theme_path=FILE.with_name('theme.txt')
         self.dark=True
         try:
@@ -194,7 +231,7 @@ class App:
         self.root.configure(bg=bg)
         self.theme_button['text']='Açık tema' if dark else 'Koyu tema'
         s=self.style
-        font=('Segoe UI' if sys.platform=='win32' else 'DejaVu Sans',10)
+        font=(self._font_family,10)
         s.configure('.',background=bg,foreground=fg,font=font)
         s.configure('Title.TLabel',font=(font[0],19,'bold'))
         s.configure('Dim.TLabel',foreground=dim,font=(font[0],9))
@@ -404,7 +441,10 @@ def test(root):
                 self.closed=True
         fake_host=FakeHost()
         app=App(root,lambda p=None:calls.append(p),macro_host=fake_host,macro_lead_ms=0)
-        root.attributes('-alpha',0)
+        try:
+            root.attributes('-alpha',0)
+        except tk.TclError:
+            pass
         root.deiconify()
         root.update()
         assert all(root.resizable())
@@ -549,7 +589,20 @@ def test(root):
 
 
 if __name__=='__main__':
-    root=tk.Tk()
+    if tk is None:
+        sys.stderr.write(
+            'Hata: tkinter (libtk8.6.so) bulunamadı.\n'
+            'Kurulum için: Arch/CachyOS: sudo pacman -S tk  |  '
+            'Debian/Ubuntu: sudo apt install python3-tk  |  '
+            'Fedora: sudo dnf install python3-tkinter\n'
+            f'Ayrıntı: {_TK_IMPORT_ERROR}\n'
+        )
+        raise SystemExit(1)
+    try:
+        root=tk.Tk()
+    except tk.TclError as exc:
+        sys.stderr.write(f'Hata: Grafik penceresi açılamadı ({exc}).\n')
+        raise SystemExit(1)
     if '--test' in sys.argv:
         test(root)
     else:

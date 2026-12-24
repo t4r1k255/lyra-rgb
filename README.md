@@ -9,13 +9,13 @@ Bu klasör Windows'taki LyraLab projesinin bağımsız 0.4.0 kopyasıdır. Devam
 - [x] Türkçe Q tuş etiketleri, açık ve koyu tema, boyutlandırılabilir pencere.
 - [x] Özel modda tuş boyama ve profilde saklama. Boyanan renkler henüz cihaza aktarılmıyor.
 - [x] Makrolar sekmesinde hem elle adım düzenleme hem de `● Kayıt` ile pencere içi canlı tuş/süre kaydı (`↓ Basılı tut` / `↑ Bırak` / `⏱ ms`), yerel kayıt ve Windows üzerinde yerel oynatma (`SendInput`) ile tekil kısayol (`RegisterHotKey`) ataması. Cihaza makro yazma flash gerektirdiği için kapalı.
-- [x] Windows 0.4.0 kaynak ve paket arayüz testleri geçti. Linux üzerinde fiziksel doğrulama bekliyor.
+- [x] Windows 0.4.0 kaynak ve paket arayüz testleri geçti. CachyOS/Linux üzerinde `hidraw`, `69-lyra-rgb.rules` (`uaccess` ACL), `tk` arayüzü ve canlı RGB yazma/geri alma doğrulandı.
 
 ### Yapılacaklar ve öncelik sırası
 
 1. [x] **Önce tuş başına RGB.** `test_colors.py` ile 62 TR-Q tuş konumu (`0..69` matris yuvaları), 15-bit RGB555 kodlaması ve 256 baytlık özel blok (`0x5A` XOR sağlama + `0xA5` sonlandırıcı) komşu tuş yalıtımıyla çevrimdışı doğrulandı. `0x00920006` (`32C2:0015`) protokolünde `SetCustomLE` yolunun yalnızca kalıcı `WriteFlash` (`0x0E00`) üzerinden çalıştığı ve RAM-üstü geçici tuş başına RGB komutu bulunmadığı doğrulandığından cihaz aktarımı kapalı tutuldu.
 2. [x] **Makrolar.** Cihaz tarafında tuş/makro atamasının da (`SetKeyDefine`) yalnızca kalıcı `WriteFlash` (`0x0000`) kullandığı doğrulandı ve donanım yazımı kapalı bırakıldı. Arka plan/sistem geneli tuş dinleme (`SetWindowsHookEx`) olmadan yalnızca `Makrolar` sekmesi odaktayken `● Kayıt / ■ Kaydı durdur` ile tuş basma/bırakma ve gerçek bekleme sürelerini (`⏱ ms`) otomatik ölçen canlı kayıt, elle adım düzenleme + `Temizle`, Windows'ta yerel `▶ Oynat / ■ Durdur` (`SendInput`), tekil kısayol kaydı (`RegisterHotKey`) ve durdurmada basılı kalan tuşları otomatik bırakma eklendi.
-3. [ ] **CachyOS.** Eski ~/Projects/lyra-linux prototipiyle karşılaştırın. Dinamik hidraw keşfini, kullanıcı izinlerini, uygulamanın açılışını ve doğrulanmış genel RGB ayarının geri alınmasını sınayın.
+3. [x] **CachyOS.** Eski `~/Projects/lyra-linux` prototipiyle karşılaştırıldı. Dinamik `hidraw` keşfi, `69-lyra-rgb.rules` (`70-uaccess.rules` öncesi) ile root olmayan kullanıcı izni, `lyra.pyw` (`#!/usr/bin/env python3` + `+x`), `tk 8.6.16` arayüz açılışı ve canlı genel RGB uygulaması fiziksel olarak sınandı. USB `0x20` komutunda parlaklık için `%0` kapalı, `%25–%100` aynı seviye (resmi Windows uygulamasıyla birebir aynı firmware davranışı) doğrulandı.
 4. [ ] **Yayın hazırlığı.** Windows ve Linux test sonuçlarını, sınırlamaları ve paket içeriğini güncelleyin. GitHub'a yüklemeden önce kapsamı ve paketi Tarık ile doğrulayın.
 
 ### Kod ve çalışma sınırları
@@ -28,9 +28,14 @@ Bu klasör Windows'taki LyraLab projesinin bağımsız 0.4.0 kopyasıdır. Devam
 
 ### Son teslim özeti
 
-- **Değişen dosyalar:** `test_colors.py`, `macros.py`, `lyra.pyw`, `README.md`, `.gitignore`, `.gitattributes`, `dist\0.4.0\LyraRGB.exe` (Git paketinde `dist/` ve derleme çıktıları hariç tutularak yalnızca kaynak ve test dosyaları yer alır; CachyOS üzerinde doğrudan klonlanıp `python3 lyra.pyw` ile sınanmaya hazırdır).
-- **Doğrulama:** `python protocol.py` (62 rapor / 46 benzersiz), `python -m unittest test_colors -v` (6/6 test: RGB555, 62 tuş matrisi ve 256 baytlık özel blok komşu yalıtımı, `device.py` çıkış kapısı, makro şema/kısayol/tuş çevirisi doğrulama), `python lyra.pyw --test` (arayüz, yeniden boyutlandırma, canlı kayıt zamanlaması/sekme geçişi ve sahte host ile makro oynatma/bırakma), salt-okunur `python device.py` taraması ve paketlenmiş `dist\0.4.0\LyraRGB.exe --test` geçti.
-- **Açık kalan işler:** 3. CachyOS fiziksel donanım doğrulaması (Linux üzerinde); 4. GitHub yayını öncesi kapsam ve paket kontrolü (Tarık ile).
+- **Değişen dosyalar:** `device.py`, `69-lyra-rgb.rules`, `macros.py`, `keyboard_view.py`, `lyra.pyw`, `test_linux.py`, `README.md`.
+- **Doğrulama (CachyOS / Python 3.14.10 / tk 8.6.16):**
+  - `python3 protocol.py`: `27 round trips OK`, `62 reports OK / 46 unique`.
+  - `python3 -m unittest discover -v`: `17/17` test geçti (`test_colors.py` 6/6 + `test_linux.py` 11/11 — sysfs/hidraw/ioctl/izin/udev sıralama sahtelemesi, Linux Türkçe Q keysym/keycode çevirisi, `XDG_CONFIG_HOME`, `tk` olmadan içe aktarma korumaları ve `lyra.pyw` shebang/`+x`).
+  - `python3 device.py`: `Lyra 32c2:0015 / ff0f / 32 OK` (canlı donanım algılandı; `69-lyra-rgb.rules` ile root olmadan `uaccess` ACL yazma izni doğrulandı).
+  - `/home/tariky2/Desktop/lyra-rgb/lyra.pyw --test`: `Macros OK`, `Resize OK`, `GUI OK` (Tk arayüz ve yeniden boyutlandırma testi geçti).
+- **Bilinen firmware sınırı:** USB `0x20` aydınlatma komutunda `%0` ışığı kapatır, `%25–%100` değerleri resmi Windows uygulamasıyla aynı şekilde tek parlaklık seviyesinde yanar. Donanım testi bu değerin MCU RAM'inde güncellendiğini (ör. `%25` gönderildikten sonra fiziksel `Fn + artır` → `%50`, `Fn + azalt` → `%0`), ancak `Kapalı → Dalgalanma` efekt sıfırlamasında bile `1..4` için LED PWM çıkışının tazelenmediğini doğruladı. Kademeli kısma yalnızca klavyedeki fiziksel `Fn` kısayoluyla kontrolcü içinde uygulanır.
+- **Açık kalan işler:** GitHub yayını öncesi Tarık ile kapsam ve paket kontrolü.
 
 
 Windows'ta dist\0.4.0\LyraRGB.exe dosyasını çalıştırın. Bu yerel derleme imzasızdır. Python, GamePower uygulaması, USBPcap ve yönetici yetkisi gerektirmez. Linux ve Windows kaynak sürümü Python 3 ve Tk ile çalışır. Linux için python3 lyra.pyw komutunu kullanın. Arayüz Tk tabanlıdır. Electron, Chromium ve WebView kullanılmaz.
@@ -49,7 +54,7 @@ Pencereyi kenarlardan veya sağ alt köşeden sürükleyerek boyutlandırabilirs
 
 ## Protokol ve sınırlar
 
-USB 32c2:0015, LYRA RGB 60M, V0092.0006.0C22. GamePower 2.0.5 ile ölçülen rgb.txt ve rgb2.txt yalnızca eylem adı ve 32 baytlık RGB OUT raporlarını içerir. Windows'ta önceki sürümde Tarık sabit kırmızıyı ve eski ışığa dönüşü fiziksel olarak doğruladı. Linux donanım testi bekliyor. Erişim sorununda uygulamayı root çalıştırmayın.
+USB 32c2:0015, LYRA RGB 60M, V0092.0006.0C22. GamePower 2.0.5 ile ölçülen rgb.txt ve rgb2.txt yalnızca eylem adı ve 32 baytlık RGB OUT raporlarını içerir. Windows'ta önceki sürümde Tarık sabit kırmızıyı ve eski ışığa dönüşü fiziksel olarak doğruladı. CachyOS/Linux'ta da canlı cihaz erişimi ve genel RGB aktarımı doğrulandı; USB `0x20` komutu parlaklık değerini MCU RAM'inde güncellese de (`%25` sonrası `Fn + artır` → `%50`, `Fn + azalt` → `%0`) `1..4` aralığında LED PWM çıkışını tazelemez ve `Kapalı → Dalgalanma` geçişinde dahi resmi Windows uygulamasında olduğu gibi aynı parlaklıkta yanar (kademeli kısma klavye üzerindeki fiziksel `Fn` kısayolunda kalır). Erişim sorununda uygulamayı root çalıştırmayın.
 
 HID SET_REPORT 21 09 0F 02 01 00 20 00, arayüz 1. Sıfırdan sayılan baytlar aşağıda.
 
@@ -62,11 +67,15 @@ HID SET_REPORT 21 09 0F 02 01 00 20 00, arayüz 1. Sıfırdan sayılan baytlar a
 
 ## Test ve derleme
 
-- python protocol.py ile 62 ölçümü kontrol edin.
-- python -m unittest test_colors ile tuş konumlarını, renk kodlamasını ve çıktı kısıtını sınayın.
-- python lyra.pyw --test ile kullanıcı ayarlarına yazmadan arayüzü sınayın.
-- python device.py cihazı yazmadan kontrol eder.
-- Windows'ta Python 3.14 sanal ortamında python -m pip install -r requirements-build.txt ve ardından python build_windows.py ile EXE oluşturulur. Test hem kaynak hem paketlenmiş uygulamada çalışır.
+- `python3 protocol.py` ile 62 ölçümü kontrol edin.
+- `python3 -m unittest discover -v` ile hem `test_colors.py` (tuş konumları, RGB555 ve çıktı kısıtı) hem de `test_linux.py` (Linux sysfs/hidraw/udev, Türkçe Q keysym ve `XDG_CONFIG_HOME` testleri) paketlerini çalıştırın.
+- `python3 lyra.pyw --test` ile kullanıcı ayarlarına yazmadan arayüzü sınayın.
+- `python3 device.py` cihazı yazmadan kontrol eder.
+- **Linux kurulumu (Tk ve udev):**
+  - Tk paketi kurulu değilse arayüz `libtk8.6.so` hatası yerine kurulum komutunu gösterir: Arch/CachyOS `sudo pacman -S tk`, Debian/Ubuntu `sudo apt install python3-tk`, Fedora `sudo dnf install python3-tkinter`.
+  - Root olmadan RGB yazabilmek için yalnızca `if01` arayüzüne erişim veren ve `70-uaccess.rules` dosyasından önce çalışan `69-lyra-rgb.rules` dosyasını kurun:
+    `sudo cp 69-lyra-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw`
+- Windows'ta Python 3.14 sanal ortamında `python -m pip install -r requirements-build.txt` ve ardından `python build_windows.py` ile EXE oluşturulur. Test hem kaynak hem paketlenmiş uygulamada çalışır.
 
 
 

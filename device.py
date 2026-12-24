@@ -24,6 +24,8 @@ def _validate_report(report):
 
 
 _ALLOWED = frozenset(encode(*p) for p in PRESETS)
+_SYSFS_HIDRAW = Path('/sys/class/hidraw')
+_DEV_ROOT = Path('/dev')
 
 
 def windows(report):
@@ -72,31 +74,54 @@ def windows(report):
 def linux(report):
     _validate_report(report)
     import fcntl
+    import stat
     nodes = []
-    for node in Path('/sys/class/hidraw').glob('hidraw[0-9]*'):
+    candidates = sorted(_SYSFS_HIDRAW.glob('hidraw[0-9]*')) if _SYSFS_HIDRAW.is_dir() else []
+    for node in candidates:
         d = node / 'device'
-        props = (d/'uevent').read_text().splitlines()
-        if ('HID_ID=0003:000032C2:00000015' in props
-                and 'HID_NAME=BYCX LYRA RGB 60M' in props
-                and (d/'../bInterfaceNumber').read_text().strip() == '01'
-                and hashlib.sha256((d/'report_descriptor').read_bytes()).hexdigest() == DIGEST):
-            nodes.append(node)
+        try:
+            props = dict(
+                line.split('=', 1)
+                for line in (d / 'uevent').read_text(errors='ignore').splitlines()
+                if '=' in line
+            )
+            if (props.get('HID_ID', '').upper() != '0003:000032C2:00000015'
+                    or props.get('HID_NAME', '') != 'BYCX LYRA RGB 60M'):
+                continue
+            if (d / '..' / 'bInterfaceNumber').read_text(errors='ignore').strip() != '01':
+                continue
+            if hashlib.sha256((d / 'report_descriptor').read_bytes()).hexdigest() != DIGEST:
+                continue
+        except OSError:
+            continue
+        nodes.append(node)
     if len(nodes) != 1:
         raise OSError("Tek bir Lyra bulunamadı")
     if report:
-        fd = os.open('/dev/'+nodes[0].name, os.O_WRONLY | os.O_NOFOLLOW)
+        dev_path = _DEV_ROOT / nodes[0].name
+        flags = os.O_WRONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
         try:
-            if os.fstat(fd).st_rdev != os.makedev(*map(int,(nodes[0]/'dev').read_text().split(':'))):
+            fd = os.open(dev_path, flags)
+        except PermissionError as exc:
+            raise PermissionError(
+                f"{dev_path} erişim izni yok (root olmadan çalıştırın). "
+                "69-lyra-rgb.rules udev kuralını /etc/udev/rules.d/ içine kurup "
+                "'sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw' çalıştırın."
+            ) from exc
+        try:
+            major, minor = map(int, (nodes[0] / 'dev').read_text().strip().split(':'))
+            st = os.fstat(fd)
+            if not stat.S_ISCHR(st.st_mode) or st.st_rdev != os.makedev(major, minor):
                 raise OSError("Cihaz değişti")
             info = fcntl.ioctl(fd, 0x80084803, bytes(8))
             size, = struct.unpack('I', fcntl.ioctl(fd, 0x80044801, bytes(4)))
-            if struct.unpack('IHH',info) != (3,0x32c2,0x15) or not 0 < size <= 4096:
+            if struct.unpack('IHH', info) != (3, 0x32c2, 0x15) or not 0 < size <= 4096:
                 raise OSError("USB kimliği uyuşmuyor")
-            desc = bytearray(struct.pack('I',size)+bytes(4096))
+            desc = bytearray(struct.pack('I', size) + bytes(4096))
             fcntl.ioctl(fd, 0x90044802, desc, True)
-            if hashlib.sha256(desc[4:4+size]).hexdigest()!=DIGEST:
+            if hashlib.sha256(desc[4:4 + size]).hexdigest() != DIGEST:
                 raise OSError("HID uyuşmazlığı")
-            if os.write(fd,report)!=32:
+            if os.write(fd, report) != 32:
                 raise OSError("Eksik aktarım")
         finally:
             os.close(fd)
