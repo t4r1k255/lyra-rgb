@@ -1,4 +1,5 @@
-"""Output only. Scan does not request write access."""
+"""Validated RGB output and optional Linux notification ID check."""
+from contextlib import contextmanager
 from pathlib import Path
 import sys, os, hashlib, struct
 from protocol import encode
@@ -71,10 +72,7 @@ def windows(report):
         k.CloseHandle(h)
 
 
-def linux(report):
-    _validate_report(report)
-    import fcntl
-    import stat
+def _linux_node():
     nodes = []
     candidates = sorted(_SYSFS_HIDRAW.glob('hidraw[0-9]*')) if _SYSFS_HIDRAW.is_dir() else []
     for node in candidates:
@@ -97,34 +95,70 @@ def linux(report):
         nodes.append(node)
     if len(nodes) != 1:
         raise OSError("Tek bir Lyra bulunamadı")
+    return nodes[0]
+
+
+@contextmanager
+def _verified_fd(node, flags):
+    import fcntl
+    import stat
+    dev_path = _DEV_ROOT / node.name
+    flags = flags | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+    try:
+        fd = os.open(dev_path, flags)
+    except PermissionError as exc:
+        raise PermissionError(
+            f"{dev_path} erişim izni yok (root olmadan çalıştırın). "
+            "69-lyra-rgb.rules udev kuralını /etc/udev/rules.d/ içine kurup "
+            "'sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw' çalıştırın."
+        ) from exc
+    try:
+        major, minor = map(int, (node / 'dev').read_text().strip().split(':'))
+        st = os.fstat(fd)
+        if not stat.S_ISCHR(st.st_mode) or st.st_rdev != os.makedev(major, minor):
+            raise OSError("Cihaz değişti")
+        info = fcntl.ioctl(fd, 0x80084803, bytes(8))
+        size, = struct.unpack('I', fcntl.ioctl(fd, 0x80044801, bytes(4)))
+        if struct.unpack('IHH', info) != (3, 0x32c2, 0x15) or not 0 < size <= 4096:
+            raise OSError("USB kimliği uyuşmuyor")
+        desc = bytearray(struct.pack('I', size) + bytes(4096))
+        fcntl.ioctl(fd, 0x90044802, desc, True)
+        if hashlib.sha256(desc[4:4 + size]).hexdigest() != DIGEST:
+            raise OSError("HID uyuşmazlığı")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def linux(report):
+    _validate_report(report)
+    node = _linux_node()
     if report:
-        dev_path = _DEV_ROOT / nodes[0].name
-        flags = os.O_WRONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
-        try:
-            fd = os.open(dev_path, flags)
-        except PermissionError as exc:
-            raise PermissionError(
-                f"{dev_path} erişim izni yok (root olmadan çalıştırın). "
-                "69-lyra-rgb.rules udev kuralını /etc/udev/rules.d/ içine kurup "
-                "'sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw' çalıştırın."
-            ) from exc
-        try:
-            major, minor = map(int, (nodes[0] / 'dev').read_text().strip().split(':'))
-            st = os.fstat(fd)
-            if not stat.S_ISCHR(st.st_mode) or st.st_rdev != os.makedev(major, minor):
-                raise OSError("Cihaz değişti")
-            info = fcntl.ioctl(fd, 0x80084803, bytes(8))
-            size, = struct.unpack('I', fcntl.ioctl(fd, 0x80044801, bytes(4)))
-            if struct.unpack('IHH', info) != (3, 0x32c2, 0x15) or not 0 < size <= 4096:
-                raise OSError("USB kimliği uyuşmuyor")
-            desc = bytearray(struct.pack('I', size) + bytes(4096))
-            fcntl.ioctl(fd, 0x90044802, desc, True)
-            if hashlib.sha256(desc[4:4 + size]).hexdigest() != DIGEST:
-                raise OSError("HID uyuşmazlığı")
+        with _verified_fd(node, os.O_WRONLY) as fd:
             if os.write(fd, report) != 32:
                 raise OSError("Eksik aktarım")
-        finally:
-            os.close(fd)
+
+
+def vendor_notice(seconds=30, stop=None):
+    """Check only the report ID. hidraw discards the unread payload."""
+    import select
+    import time
+    with _verified_fd(_linux_node(), os.O_RDONLY | os.O_NONBLOCK) as fd:
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            if stop is not None and stop.is_set():
+                break
+            if not select.select([fd], [], [], min(left,0.2))[0]:
+                continue
+            try:
+                tag = os.read(fd, 1)
+            except BlockingIOError:
+                continue
+            if not tag:
+                raise OSError("Lyra bağlantısı kesildi")
+            if tag == b'\x0f':
+                return True
+    return False
 
 
 def access(fields=None):
@@ -145,3 +179,186 @@ if __name__ == '__main__':
     access()
     print("Lyra 32c2:0015 / ff0f / 32 OK")
 
+
+
+def brightness_probe(seconds, stop):
+    """Bounded opt-in Linux test. Keep only validated brightness transitions."""
+    import select
+    import time
+    from protocol import decode
+
+    seen = 0
+    levels = []
+    mixed = False
+    signature = None
+    buf = bytearray(33)
+    with _verified_fd(_linux_node(), os.O_RDONLY | os.O_NONBLOCK) as fd:
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0 and not stop.is_set():
+            if not select.select([fd], [], [], min(left, .2))[0]:
+                continue
+            try:
+                size = os.readv(fd, [buf])
+                if not size:
+                    raise OSError('Lyra bağlantısı kesildi')
+                if buf[0] != 15:
+                    continue
+                seen += 1
+                if size != 32 or buf[1] != 32:
+                    continue
+                try:
+                    mode, direction, brightness, speed, color = decode(memoryview(buf)[:size])
+                except ValueError:
+                    continue
+                current = mode, direction, speed, color
+                if signature is None:
+                    signature = current
+                if current != signature:
+                    mixed = True
+                if not levels or levels[-1] != brightness:
+                    levels.append(brightness)
+                if len(levels) >= 10:
+                    break
+            except BlockingIOError:
+                continue
+            finally:
+                buf[:] = bytes(len(buf))
+    if not seen:
+        return 'Üretici bildirimi gelmedi.'
+    if not levels:
+        return f'{seen} üretici bildirimi geldi. Bilinen RGB biçimiyle eşleşme yok.'
+    seq = ' → '.join(f'%{n*25}' for n in levels)
+    if mixed:
+        return 'Başka RGB alanları da değişti. Parlaklık tek başına doğrulanamadı.'
+    return 'RGB biçimi eşleşti. Olası parlaklık sırası  ' + seq
+
+
+def pattern_probe(seconds, stop, prompt):
+    """Compare six vendor notifications in memory. Never export report data."""
+    import select
+    import time
+    steps = (1, -1, -1, 1, 1, -1)
+    # Three groups for relative levels, two for up/down. Keep only bit
+    # intersections and unions to reject bits varying within a group.
+    groups = [[255] * 31 + [0] * 31 for _ in range(5)]
+    buf = bytearray(33)
+    count = level = 0
+    try:
+        with _verified_fd(_linux_node(), os.O_RDONLY | os.O_NONBLOCK) as fd:
+            end = time.monotonic() + seconds
+            while count < len(steps):
+                if stop.is_set():
+                    return 'İptal edildi.'
+                delta = steps[count]
+                prompt(f'{count+1}/6   ·   Fn ile parlaklığı bir kademe ' +
+                       ('ARTIR' if delta > 0 else 'AZALT') + '. Sonraki mesajı bekle.')
+                while True:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        return f'{count}/6 bildirim. Süre doldu. Sonuç belirsiz.'
+                    if stop.is_set():
+                        return 'İptal edildi.'
+                    if not select.select([fd], [], [], min(left, .2))[0]:
+                        continue
+                    try:
+                        n = os.readv(fd, [buf])
+                        if not n:
+                            raise OSError('Lyra bağlantısı kesildi')
+                        if buf[0] != 15:
+                            continue
+                        if n != 32:
+                            return 'Beklenmeyen bildirim uzunluğu. Test durdu.'
+                        level += delta
+                        for group in (groups[level+1], groups[3+int(delta>0)]):
+                            for j in range(31):
+                                group[j] &= buf[j+1]
+                                group[j+31] |= buf[j+1]
+                        count += 1
+                        break
+                    except BlockingIOError:
+                        continue
+                    finally:
+                        buf[:] = bytes(33)
+        return _pattern_summary(groups)
+    finally:
+        for group in groups:
+            group[:] = [0] * 62
+
+
+def _pattern_summary(groups):
+    levels, directions, different = [], [], []
+    for j in range(31):
+        lo, mid, hi, down, up = (g[j] for g in groups)
+        stable = 255
+        for g in groups[:3]:
+            stable &= ~(g[j] ^ g[j+31])
+        if len({x & stable for x in (lo, mid, hi)}) == 3:
+            levels.append(str(j+1))
+        if (down ^ up) & ~(down ^ groups[3][j+31]) & ~(up ^ groups[4][j+31]):
+            directions.append(str(j+1))
+        if any(g[j] != lo or g[j+31] != lo for g in groups):
+            different.append(str(j+1))
+    if not different:
+        return '6 bildirim aynı. Seviye veya yön ayrımı görülmedi.'
+    def positions(items):
+        return ', '.join(items[:6]) + (' …' if len(items)>6 else '') or 'yok'
+    return ('6 bildirim karşılaştırıldı. Aday bayt konumları (0 tabanlı)\n'
+            f'Seviye  {positions(levels)}\nYön  {positions(directions)}\n'
+            f'Değişen  {positions(different)}')
+
+
+def fn_stream():
+    return _verified_fd(_linux_node(), os.O_RDONLY | os.O_NONBLOCK)
+
+
+def fn_sample(fd):
+    """Return only the candidate byte and a fingerprint of the fixed fields."""
+    buf = bytearray(33)
+    try:
+        n = os.readv(fd, [buf])
+        if not n:
+            raise OSError('Lyra bağlantısı kesildi')
+        if buf[0] != 15:
+            return None
+        if n != 32:
+            raise ValueError('Bildirim uzunluğu değişti.')
+        code = buf[10]
+        buf[10] = 0
+        return hashlib.sha256(buf[:32]).digest(), code
+    except BlockingIOError:
+        return None
+    finally:
+        buf[:] = bytes(33)
+
+
+class FnLevels:
+    # From the middle to max, down to off, back to the middle.
+    sequence = (3,4,3,2,1,0,1,2)
+    def __init__(self):
+        self.index = 0
+        self.codes = {}
+        self.signature = None
+
+    @property
+    def ready(self):
+        return self.index == len(self.sequence)
+
+    def prompt(self):
+        change = 'ARTIR' if self.index in (0,1,6,7) else 'AZALT'
+        return f'{self.index+1}/8   ·   Parlaklığı bir kademe {change}'
+
+    def accept(self, signature, code):
+        if self.signature is None:
+            self.signature = signature
+        if self.signature != signature:
+            raise ValueError('Başka bir ayar değişti. Takip durdu.')
+        if self.ready:
+            if code not in self.codes:
+                raise ValueError('Bilinmeyen kademe. Takip durdu.')
+            return self.codes[code]
+        level = self.sequence[self.index]
+        if self.codes.get(code,level)!=level or (code not in self.codes and level in self.codes.values()):
+            raise ValueError(f'{self.index+1}. adım eşleşmedi. Orta seviyeden tekrar dene.')
+        self.codes[code] = level
+        self.index += 1
+        return level if self.ready else None

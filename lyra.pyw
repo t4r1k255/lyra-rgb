@@ -11,7 +11,7 @@ _APP_DIR = str(Path(__file__).resolve().parent)
 if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
 
-from keyboard_view import KeyboardView, KEY_IDS
+from keyboard_view import KeyboardView, KEY_IDS, DIRECTIONS
 from device import PRESETS, access
 
 try:
@@ -43,15 +43,22 @@ MODES = ('Kapalı','Sabit','Nefes','Süzülen Parlaklık','Neon','İzleme',
          'Yağmur Damlası','Nefes II','Kristal Su','Ok','Merkez','Özel')
 COLORS = ('Kırmızı','Yeşil','Mavi','Pembe','Sarı','Turkuaz','Beyaz','Gökkuşağı')
 SWATCHES = ('#ff434e','#44ef83','#418aff','#ff61e1','#ffe167','#4aeef9','#ffffff')
-FIELDS = (MODES, ('Sol','Sağ'), ('%0','%25','%50','%75','%100'),
+FIELDS = (MODES, DIRECTIONS, ('%0','%25','%50','%75','%100'),
           ('1','2','3','4','5'), COLORS)
 
 
+# Local brightness variations never extend the device write allowlist.
+PREVIEWS = tuple(dict.fromkeys(
+    (*p[:2],b,*p[3:]) for p in PRESETS
+    for b in ((p[2],) if p[0] in (0,16) else range(5))
+))
+
+
 def label(p):
-    mode, right, b, s, c = p
+    mode, direction_bit, b, s, c = p
     if mode in (0,16):
         return MODES[mode]
-    return f'{MODES[mode]} · {COLORS[c]} · %{25*b} · Hız {s+1} · {FIELDS[1][right]}'
+    return f'{MODES[mode]} · {COLORS[c]} · %{25*b} · Hız {s+1} · {FIELDS[1][direction_bit]}'
 
 
 
@@ -65,7 +72,7 @@ def read_profiles():
     for name,item in data.items():
         preset,paint=(item.get('preset'),item.get('colors',{})) if isinstance(item,dict) else (item,{})
         if not (isinstance(preset,list) and all(type(x) is int for x in preset)
-                and tuple(preset) in PRESETS and isinstance(paint,dict)
+                and tuple(preset) in PREVIEWS and isinstance(paint,dict)
                 and (not paint or preset[0]==16) and all(k in KEY_IDS for k in paint)
                 and all(isinstance(v,str) and re.fullmatch('#[a-fA-F0-9]{6}',v) for v in paint.values())):
             raise ValueError('Profil okunamadı. Dosya değiştirilmedi.')
@@ -100,6 +107,7 @@ class App:
     def __init__(self, root, io=access, macro_host=None, macro_lead_ms=1200):
         self.root=root
         self.io=io
+        self.fn_fd=None
         self._font_family=_ui_font(root)
         self.theme_path=FILE.with_name('theme.txt')
         self.dark=True
@@ -113,7 +121,7 @@ class App:
         self.applied=False
         self.brush=0
         self.p=PRESETS[0]
-        root.title('Lyra RGB 0.4.0')
+        root.title('Lyra RGB 0.4.0 · Yön düzeltmesi' if sys.platform=='linux' else 'Lyra RGB 0.4.0')
         root.resizable(True,True)
         self.boxes=[]
         self.body=root
@@ -136,7 +144,7 @@ class App:
         self.theme_button=button(top,'',lambda:self.theme(not self.dark,True))
         button(top,'Yeniden tara',self.scan)
         self.animated=tk.BooleanVar(root,True)
-        ttk.Checkbutton(top,text='Canlı önizleme',variable=self.animated,
+        ttk.Checkbutton(top,text='Animasyon',variable=self.animated,
             command=lambda:self.canvas.set_animated(self.animated.get())).pack(side='right',padx=7)
         self.tabs=ttk.Notebook(root)
         self.tabs.pack(fill='both',expand=True)
@@ -147,9 +155,19 @@ class App:
         self.tabs.add(self.macros,text='Makrolar')
         def on_close():
             if self.macros.discard():
+                self.stop_fn()
                 self.macros.shutdown()
                 root.destroy()
         root.protocol('WM_DELETE_WINDOW',on_close)
+        summary=row((4,0))
+        ttk.Label(summary,text='Seçim önizlemesi',style='Status.TLabel').pack(side='left')
+        self.readback=ttk.Label(summary,style='Dim.TLabel')
+        self.readback.pack(side='right')
+        history=row((0,2))
+        if sys.platform=='linux':
+            self.fn_button=button(history,'Fn takibi',self.check_fn)
+        self.last_sent=ttk.Label(history,style='Dim.TLabel',text='Bu oturumda henüz ayar gönderilmedi.')
+        self.last_sent.pack(side='left')
         self.canvas=KeyboardView(self.body,width=740,height=220)
         self.canvas.pack(padx=20,pady=8,fill='both',expand=True)
         self.canvas.bind('<<ColorsChanged>>',self.painted,add='+')
@@ -291,13 +309,14 @@ class App:
     def painted(self,event=None):
         draft=self.p[0]==16 and bool(self.canvas.get_colors())
         self.apply['state']='normal' if self.online and not draft else 'disabled'
+        self.apply['text']='Uygula…' if self.p not in PRESETS else 'Uygula'
         if self.p[0]==16:
             self.info['text']='Tuş renkleri yalnızca yerel profile kaydedilir.' if draft else 'Özel mod klavyedeki mevcut tuş renklerini kullanır.'
 
     def preview(self,p):
         self.p=p
         for i,w in enumerate(self.controls):
-            choices=sorted({q[i] for q in PRESETS if not i or q[0]==p[0]})
+            choices=sorted({q[i] for q in PREVIEWS if not i or q[0]==p[0]})
             w['values']=[FIELDS[i][j] for j in choices]
             w.current(choices.index(p[i]))
             w['state']='readonly' if len(choices)>1 else 'disabled'
@@ -309,16 +328,18 @@ class App:
             self.palette.pack_forget()
         self.canvas.show(p)
         self.info['text']='Önizleme  ·  '+label(p)
+        if p not in PRESETS:
+            self.info['text']+='  ·  Uygula… ile doğrulanmış bir seçenek seç.'
         self.painted()
 
     def change(self,n):
         v=FIELDS[n].index(self.controls[n].get())
         desired=list(self.p)
         desired[n]=v
-        options=[p for p in PRESETS if p[0]==desired[0] and p[n]==v]
+        options=[p for p in PREVIEWS if p[0]==desired[0] and p[n]==v]
         p=min(options,key=lambda p:sum(a!=b for a,b in zip(p,desired)))
         self.preview(p)
-        if tuple(desired)!=p and p[0]!=16:
+        if tuple(desired)!=p and p[0]!=16 and p in PRESETS:
             self.info['text']='Ölçülen en yakın ayar seçildi. Değerleri kontrol et.'
 
     def refresh(self,name=None):
@@ -381,7 +402,96 @@ class App:
         except (ValueError,OSError) as exc:
             messagebox.showerror('Profil',str(exc),parent=self.root)
 
+    def stop_fn(self, reason='Fn takibi kapalı'):
+        if self.fn_fd is not None:
+            self.root.tk.deletefilehandler(self.fn_fd)
+            self.fn_fd=None
+            self.fn_context.__exit__(None,None,None)
+        self.readback['text']=reason
+        if sys.platform=='linux':
+            self.fn_button['text']='Fn takibi'
+
+    def display_level(self,level):
+        self.readback['text']=f'Son Fn parlaklığı  %{25*level}  ·  Diğer alanlar önizleme'
+        candidate=(*self.p[:2],level,*self.p[3:])
+        if self.p[0] not in (0,16):
+            self.preview(candidate)
+        else:
+            self.info['text']=f'Fn parlaklığı %{25*level} · {MODES[self.p[0]]} modunda çizim değişmez.'
+
+    def check_fn(self):
+        from device import FnLevels, fn_stream, fn_sample
+        if self.fn_fd is not None:
+            self.stop_fn()
+            return
+        win=tk.Toplevel(self.root)
+        win.title('Fn takibi · Parlaklık')
+        win.transient(self.root)
+        msg=ttk.Label(win,text='Klavyeyi Fn ile en yüksek parlaklığa getir.\nİki kademe azalt, sonra Başlat’a bas.',wraplength=430)
+        msg.pack(padx=25,pady=18)
+        ttk.Label(win,text='Her adımda bir kez bas. Ham veri kaydedilmez.',style='Dim.TLabel').pack(padx=20)
+        levels=FnLevels()
+        timer=None
+
+        def close():
+            if timer is not None:
+                win.after_cancel(timer)
+            if not levels.ready:
+                self.stop_fn()
+            win.destroy()
+
+        def failed(reason):
+            self.stop_fn()
+            if win.winfo_exists():
+                if timer is not None:
+                    win.after_cancel(timer)
+                msg['text']=reason
+                done['text']='Kapat'
+            else:
+                self.readback['text']=reason
+
+        def receive(fd,mask):
+            try:
+                sample=fn_sample(fd)
+                if sample is None:
+                    return
+                was_ready=levels.ready
+                level=levels.accept(*sample)
+                if level is None:
+                    msg['text']=levels.prompt()
+                else:
+                    if not was_ready:
+                        win.after_cancel(timer)
+                        msg['text']='Beş kademe eşleşti. Fn takibi açık.\nPencereyi kapatıp parlaklığı tekrar değiştir.'
+                        done['text']='Kapat'
+                        self.fn_button['text']='Takibi durdur'
+                    self.display_level(level)
+            except (OSError,ValueError) as exc:
+                failed(str(exc))
+
+        def start():
+            nonlocal timer
+            begin.destroy()
+            try:
+                self.fn_context=fn_stream()
+                self.fn_fd=self.fn_context.__enter__()
+                self.root.tk.createfilehandler(self.fn_fd,tk.READABLE,receive)
+            except (OSError,tk.TclError) as exc:
+                failed(str(exc))
+                return
+            msg['text']=levels.prompt()
+            timer=win.after(90000,lambda:failed(f'{levels.index}/8 bildirim. Süre doldu.'))
+
+        begin=ttk.Button(win,text='Başlat',command=start,style='Go.TButton')
+        begin.pack(pady=(14,0))
+        done=ttk.Button(win,text='İptal',command=close)
+        done.pack(pady=14)
+        win.protocol('WM_DELETE_WINDOW',close)
+        win.grab_set()
+
     def scan(self):
+        if self.fn_fd is not None:
+            self.stop_fn()
         try:
             self.io()
             self.online=True
@@ -390,8 +500,35 @@ class App:
             self.online=False
             self.status['text']='○   Çevrimdışı'
             self.info['text']=str(exc)[:75]
+        self.readback['text']='Cihaz ayarları okunamıyor · Fn değişiklikleri görünmez' if self.online else 'Cihaz bağlı değil'
         self.undo['state']='normal' if self.online and self.applied else 'disabled'
         self.painted()
+
+    def choose_transfer(self,requested):
+        def rank(q):
+            return (sum(a!=b for a,b in zip(q,requested)),
+                    abs(q[2]-requested[2]),abs(q[3]-requested[3]))
+        options=sorted((q for q in PRESETS if q[0]==requested[0]),key=rank)
+        closest=[q for q in options if rank(q)[0]==rank(options[0])[0]][:4]
+        dialog=tk.Toplevel(self.root)
+        dialog.title('Uygulama seçenekleri')
+        dialog.transient(self.root)
+        body=ttk.Frame(dialog,padding=18)
+        body.pack(fill='both',expand=True)
+        ttk.Label(body,text='Seçimin  ·  '+label(requested),style='Status.TLabel').pack(anchor='w')
+        ttk.Label(body,text='Bu birleşim için USB aktarımı doğrulanmadı. Bir seçenek seçip sonraki adımda onayla.',
+                  wraplength=440).pack(anchor='w',pady=10)
+        selected=[]
+        def select(q):
+            selected.append(q)
+            dialog.destroy()
+        for q in closest:
+            ttk.Button(body,text=label(q),command=lambda q=q:select(q)).pack(fill='x',pady=3)
+        ttk.Button(body,text='İptal',command=dialog.destroy).pack(anchor='e',pady=(12,0))
+        dialog.bind('<Escape>',lambda e:dialog.destroy())
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        return selected[0] if selected else None
 
     def send(self,undo):
         if not self.online or (undo and not self.applied):
@@ -401,16 +538,23 @@ class App:
         if self.base.current()<0:
             return messagebox.showinfo('Geri dönüş','Önce mevcut ışığı seç. Listede yoksa gönderme.',parent=self.root)
         p=PRESETS[self.base.current()] if undo else self.p
+        if not undo and p not in PRESETS:
+            p=self.choose_transfer(p)
+            if p is None or p not in PRESETS:
+                return
         desc=label(p) if p[0]!=16 else 'Özel mod · Klavyede kayıtlı renkler. Yerel boyama gönderilmez.'
         if p not in PRESETS or not messagebox.askokcancel('Lyra RGB',desc+'\n\nBu ayar klavyeye gönderilsin mi?',parent=self.root):
             return
         try:
+            if self.fn_fd is not None:
+                self.stop_fn()
             self.io(p)
+            self.last_sent['text']='Son gönderilen  ·  '+label(p)
             self.applied=not undo
             self.base['state']='readonly' if undo else 'disabled'
             self.undo['state']='disabled' if undo else 'normal'
             self.preview(p)
-            self.info['text']='Geri dönüş gönderildi.' if undo else 'Ayar gönderildi.'
+            self.info['text']='Gönderildi. Klavyedeki parlaklığı gözle kontrol et.'
         except (OSError,ValueError,subprocess.SubprocessError) as exc:
             messagebox.showerror('Aktarım',str(exc),parent=self.root)
 
@@ -536,6 +680,64 @@ def test(root):
         assert not m.saved and fake_host.bindings=={} and calls==before
         app.tabs.select(0)
         root.update()
+        if sys.platform=='linux':
+            from contextlib import nullcontext
+            r,w=os.pipe()
+            try:
+                with patch('device.fn_stream',return_value=nullcontext(r)):
+                    app.preview((9,0,2,2,7))
+                    app.check_fn()
+                    dialog=root.grab_current()
+                    def click(title):
+                        next(x for x in dialog.winfo_children() if x.cget('text')==title).invoke()
+                    click('Başlat')
+                    for level in (3,4,3,2,1,0,1,2):
+                        os.write(w,bytes([15])+bytes(9)+bytes([level])+bytes(21))
+                        root.update()
+                    click('Kapat')
+                    os.write(w,bytes([15])+bytes(9)+bytes([3])+bytes(21))
+                    root.update()
+                    assert app.p==(9,0,3,2,7) and '%75' in app.readback['text']
+                    for level in (0,1,2,3,4):
+                        app.preview((9,1,2,2,7))
+                        os.write(w,bytes([15])+bytes(9)+bytes([level])+bytes(21))
+                        root.update()
+                        assert app.p==app.canvas._p==(9,1,level,2,7)
+                        assert app.controls[2].get()==f'%{25*level}'
+                        assert label(app.p) in app.info['text']
+                        assert app.apply.instate(['!disabled'])
+                        assert app.apply['text']==('Uygula' if level==2 else 'Uygula…')
+                    app.stop_fn()
+                    assert calls==before
+            finally:
+                os.close(r)
+                os.close(w)
+        app.preview((9,1,4,2,7))
+        app.base.current(0)
+        def choose(text):
+            dialog=root.grab_current()
+            buttons=dialog.winfo_children()[0].winfo_children()
+            next(w for w in buttons if w.cget('text')==text).invoke()
+        root.after(60,lambda:choose('İptal'))
+        app.apply.invoke()
+        assert calls==before and app.p==(9,1,4,2,7)
+        with patch.object(messagebox,'askokcancel',return_value=False):
+            root.after(60,lambda:choose(label((9,1,2,2,7))))
+            app.apply.invoke()
+            assert calls==before and app.p==(9,1,4,2,7)
+        with patch.object(messagebox,'askokcancel',return_value=True):
+            root.after(60,lambda:choose(label((9,0,4,2,7))))
+            app.apply.invoke()
+            assert calls==before+[(9,0,4,2,7)] and app.p==(9,0,4,2,7)
+            app.undo.invoke()
+            assert calls.pop()==PRESETS[0]
+            assert calls.pop()==(9,0,4,2,7)
+        for bit, name in ((0,'Sağ'),(1,'Sol')):
+            app.controls[1].set(name)
+            app.change(1)
+            assert app.p[1]==bit and app.canvas._p[1]==bit
+            assert label(app.p).endswith(name)
+        print('Apply options and direction OK')
         print('Macros OK')
         for preset in (PRESETS[0],next(p for p in PRESETS if p[0]==16)):
             app.preview(preset)
@@ -563,6 +765,10 @@ def test(root):
                 app.preview(p)
                 app.apply.invoke()
                 assert calls[-1]==p
+                assert app.last_sent['text'].endswith(label(p))
+            app.preview(PRESETS[0])
+            assert app.last_sent['text'].endswith(label(PRESETS[-1]))
+            assert app.fn_fd is None and '%75' not in app.readback['text']
             app.edit('new')
             app.edit('rename')
             app.controls[0].set(MODES[16])

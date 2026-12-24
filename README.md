@@ -87,3 +87,38 @@ Makrolar sekmesinde adımları iki yolla oluşturabilirsiniz:
 - **Kısayol ve oynatma:** `Kaydet` ile taslak profil dosyasının yanındaki `macros.json` dosyasına yazılır. Windows'ta `Tek tuş` (`F1–F12`) veya `Ctrl/Alt/Shift` birleşimli tekil bir kısayol atayabilir, `Kısayol etkin` ile açıp kapatabilir ve `▶ Oynat` / `■ Durdur` ile (`SendInput`) yerel oynatma yapabilirsiniz. Oynatma durdurulduğunda basılı kalan tuşlar otomatik bırakılır. Linux'ta yalnızca yerel taslak düzenleme/kayıt etkindir.
 - **Sınırlar:** Arka planda veya sistem genelinde tuş dinleme (`SetWindowsHookEx`) yoktur ve klavye kalıcı belleğine (flash) makro yazılmaz.
 
+
+## CachyOS üzerinde Fn bildirimi ve RGB durumu
+
+Önizleme düzenlenen seçimi gösterir. Son gönderilen satırı yalnızca bu oturumda USB aktarımı başarıyla tamamlandığında değişir. İki gösterge de fiziksel parlaklığı doğrulamaz. Üretici uygulamasında da bildirilen parlaklık sorununun nedeni kesinleşmedi.
+
+Tarık ilk Fn denemesinde 5 saniyelik sessiz dönemden sonra 0x0F bildirimi gördü. Bildirimin RGB taşıdığı henüz doğrulanmadı.
+
+Aydınlatma sekmesindeki **Fn testi 2** ile beş saniye bekleyin. İkinci mesaj göründüğünde 20 saniye içinde Fn ile parlaklığı bir kademe değiştirip geri alın ve tekrarlayın. Yalnızca Lyra arayüzü 1 salt okunur açılır. İlk aşama rapor kimliğini kontrol eder. İkinci aşama gelen raporları geçici bellekte süzer, yalnız 32 baytlık 0F 20 adaylarını protocol.decode ile doğrular ve her okumada tamponu temizler. Ham rapor ve tuş kaydı yoktur. Gösterilen yüzdeler çıkış biçimine dayalı aday değerlerdir. Otomatik eşitleme yapılmaz. Alternatif terminal testi python3 check_rgb.py yalnız kimlik kontrolü yapar.
+
+Yerel değişiklikler device.py, lyra.pyw, check_rgb.py, test_probe.py ve test_linux.py içinde. 22 test geçti. Windows paketi yeniden derlenmedi.
+
+### Fn testi 3 — güncel Linux arayüzü
+
+Fn testi 2 sırasında dört üretici bildirimi geldi. Hiçbiri bilinen RGB çıkış biçimiyle eşleşmedi. Güncel düğme Fn testi 3'tür. Başlamadan önce fiziksel parlaklığı orta seviyeye getirin. Beş saniyelik beklemenin ardından her komutu bir kez uygulayın. Artır, azalt, azalt, artır, artır, azalt sırası başlangıca döner. Toplam süre 60 saniyedir. Ara seviyelerin gerçekten değiştiğini gözle kontrol edin.
+
+device.pattern_probe yalnızca altı adet 32 baytlık 0x0F bildiriminin gruplar içindeki bit değişimlerini karşılaştırır. Test her adım için bir bildirim geldiğini varsayar. Sonuçlarda aday bayt konumları gösterilir. Tek deneme gerçek seviyeyi veya anlamı doğrulamaz. Otomatik senkronizasyon kapalı. python3 -m unittest test_linux test_colors test_probe ile 26 test geçti.
+
+### Fn testi 4 — deneysel parlaklık takibi
+
+Fiziksel Fn testi 3 sonucunda yalnızca 10. bayt (0 tabanlı) değişti. Seviye adayı 10, yön adayı yok. Güncel düğme Fn testi 4. Klavyeyi en parlak seviyeye getirip iki kademe azaltın. Başlat'a tıklayın. Ekrandaki sekiz adımı izleyin. Başlangıç seviyesine geri döner.
+
+Linux'ta device.FnLevels yalnızca açık oturum için beş farklı kodun tekrarlı geçişlerini denetler. Diğer alanların parmak izi aynı kalmalıdır. Yüzde gösterimi beş kademenin 0/25/50/75/100 olarak etiketlenmesidir. Kalibrasyondan sonra son Fn parlaklığı gösterilir. Seçim PRESETS içinde destekleniyorsa parlaklık alanı ve çizim güncellenir. Başka alanlar otomatik okunmaz. Farklı bildirim, tarama, ayar gönderme veya kapatma takibi durdurur. Takip cihazı salt okunur açar. Fiziksel kalibrasyon sonucu bekleniyor.
+
+### Canlı parlaklık — Fn takibi
+
+Fiziksel kalibrasyon tamamlandı. Sol dalgalanmada sadece %50 gönderimi ölçülmüş olduğundan eski ekran diğer seviyelerde çizimi güncellemiyordu. Artık lyra.pyw içindeki PREVIEWS yerel profilde ve çizimde tüm normal efektlerin beş parlaklık seviyesine izin verir. Kapalı ve Özel modda yalnızca Fn göstergesi değişir. USB gönderimi ve geri dönüş hâlâ device.PRESETS ile sınırlı. Eski sürümler yeni yerel kombinasyonları içeren profil dosyasını okuyamayabilir.
+
+Fn takibi düğmesi önceki Fn testi 4 adımlarını kullanır. Kalibrasyon oturuma özeldir. Efekt, yön, renk ve hız cihazdan okunmaz. 28 test, 62 rapor kontrolü ve sanal cihazla sol dalgalanmanın beş kademesinde arayüz testi geçti. Yeni görsel davranışın fiziksel kontrolü bekliyor.
+
+### Uygulama seçenekleri
+
+Tarık Fn değişikliklerinin önizlemeye yansıdığını doğruladı. lyra.pyw içinde Uygula… artık yalnızca yerel parlaklık birleşimlerinde aynı efektin en yakın doğrulanmış seçeneklerini sunar. Seçenek ve son onay olmadan veri gönderilmez. Sol dalga %100 için sağ %100 ve sol %50 seçenekleri var. Gönderim Fn takibini durdurur. İptal, onay ve geri alma sanal cihazla sınandı. Fiziksel sol dalga %100 paketi hâlâ doğrulanmadı.
+
+### Dalgalanma yönü
+Fiziksel gözleme göre yön biti 0 Sağ (soldan sağa), 1 Sol (sağdan sola). lyra.pyw ve keyboard_view.py bu eşlemeyi etiketlerde ve çizimde kullanır. USB paketleri ve profillerin sayısal değerleri korunur. test_linux.py iki yönde de hareketi sınar.

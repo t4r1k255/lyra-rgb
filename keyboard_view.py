@@ -38,6 +38,14 @@ def blend(start, end, weight):
         for i in (1, 3, 5))
 
 
+# Lyra direction bit 0 travels to the right, 1 to the left.
+DIRECTIONS = ('Sağ', 'Sol')
+
+
+def flow_x(x, direction_bit):
+    return 1-x if direction_bit else x
+
+
 def effect(mode, x, y, t, seed):
     """Hue and intensity at one position. Reactive effects use synthetic triggers."""
     r = math.hypot(x-.5, (y-.5)*.45)
@@ -229,12 +237,13 @@ if tk is not None:
 
         def _draw(self):
             self._timer = None
-            mode, right, bright, speed, color = self._p
+            mode, direction_bit, bright, speed, color = self._p
             now = time.monotonic()
-            self._t += (now-self._last)*(.13+.09*speed)
+            rate = (.13 + .09 * speed) * (.90 if mode == 9 else 1.0)
+            self._t += (now - self._last) * rate
             self._last = now
             for key,(cap,strip,x,y,seed) in self._caps.items():
-                hue, level = effect(mode,x if right else 1-x,y,self._t,seed)
+                hue, level = effect(mode,flow_x(x, direction_bit),y,self._t,seed)
                 if mode == 16:
                     hue = self._paint.get(key)
                 elif color != 7:

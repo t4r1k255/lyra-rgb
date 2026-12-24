@@ -229,6 +229,43 @@ class TestDeviceLinux(unittest.TestCase):
         self.assertTrue(any(all(token in line for token in required_tokens) for line in active_lines))
 
 
+class TestWaveDirection(unittest.TestCase):
+    def test_wave_motion(self):
+        for bit,name,dx in ((0,'Sağ',.25),(1,'Sol',-.25)):
+            self.assertEqual(keyboard_view.DIRECTIONS[bit],name)
+            def wave(x,t):
+                return keyboard_view.effect(9,keyboard_view.flow_x(x,bit),.5,t,0)
+            hue,level=wave(.5,0)
+            shifted,brightness=wave(.5+dx,.2)
+            self.assertEqual(hue,shifted)
+            self.assertAlmostEqual(level,brightness)
+            self.assertNotEqual(hue,wave(.5-dx,.2)[0])
+
+
+class TestVendorNotice(unittest.TestCase):
+    def test_id_only(self):
+        from contextlib import nullcontext
+        with patch.object(device,'_linux_node',return_value='node'), \
+             patch.object(device,'_verified_fd',return_value=nullcontext(42)) as access, \
+             patch('select.select',return_value=([42],[],[])), \
+             patch('os.read',side_effect=[b'\x01',b'\x0f']) as read, patch('os.write') as write:
+            self.assertTrue(device.vendor_notice(1))
+            access.assert_called_once_with('node',os.O_RDONLY | os.O_NONBLOCK)
+            self.assertEqual(read.call_count,2)
+            self.assertTrue(all(c.args==(42,1) for c in read.call_args_list))
+            write.assert_not_called()
+
+    def test_cancel_and_timeout(self):
+        from threading import Event
+        from contextlib import nullcontext
+        stop=Event()
+        stop.set()
+        with patch.object(device,'_linux_node'), patch.object(device,'_verified_fd',side_effect=lambda *a:nullcontext(42)), patch('os.read') as read:
+            self.assertFalse(device.vendor_notice(1,stop))
+            self.assertFalse(device.vendor_notice(0))
+            read.assert_not_called()
+
+
 class TestMacrosLinux(unittest.TestCase):
     def test_linux_turkish_q_keysyms_and_keycodes(self):
         cases = [
