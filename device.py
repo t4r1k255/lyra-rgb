@@ -29,8 +29,8 @@ _SYSFS_HIDRAW = Path('/sys/class/hidraw')
 _DEV_ROOT = Path('/dev')
 
 
-def windows(report):
-    _validate_report(report)
+@contextmanager
+def _windows_handle(access, flags=0):
     import ctypes as c
     import subprocess
     k, hid = c.windll.kernel32, c.windll.hid
@@ -47,8 +47,8 @@ def windows(report):
              for line in output.splitlines() if prefix in line.lower()]
     if len(paths) != 1:
         raise OSError("Tek bir Lyra bulunamadı")
-    h = c.c_void_p(k.CreateFileW(paths[0], 0x40000000 if report else 0,
-                                3, None, 3, 0, None))
+    h = c.c_void_p(k.CreateFileW(paths[0], c.c_uint32(access),
+                                3, None, 3, flags, None))
     if h.value == c.c_void_p(-1).value:
         raise c.WinError()
     try:
@@ -66,10 +66,63 @@ def windows(report):
                 raise OSError(f"HID uyuşmazlığı {caps[:4]}")
         finally:
             hid.HidD_FreePreparsedData(pp)
-        if report and not hid.HidD_SetOutputReport(h, c.create_string_buffer(report,32), 32):
-            raise c.WinError()
+        yield h
     finally:
         k.CloseHandle(h)
+
+
+def windows(report):
+    _validate_report(report)
+    import ctypes as c
+    with _windows_handle(0x40000000 if report else 0) as h:
+        if report and not c.windll.hid.HidD_SetOutputReport(h, c.create_string_buffer(report,32), 32):
+            raise c.WinError()
+
+
+class WindowsReader:
+    """One outstanding vendor read, polled without blocking Tk."""
+    def __init__(self, handle):
+        self.handle = handle
+        self.pending = None
+
+    def read_into(self, buf):
+        import _winapi as api
+        if self.pending is None:
+            self.pending, status = api.ReadFile(self.handle, 32, True)
+            if status not in (0, api.ERROR_IO_PENDING):
+                raise OSError(f'HID ReadFile {status}')
+        op = self.pending
+        if api.WaitForSingleObject(op.event, 0) == api.WAIT_TIMEOUT:
+            return None
+        count, status = op.GetOverlappedResult(True)
+        self.pending = None
+        if status:
+            raise OSError(f'HID read {status}')
+        buf[:count] = op.getbuffer()
+        return count
+
+    def close(self):
+        if self.pending is not None:
+            op, self.pending = self.pending, None
+            try:
+                op.cancel()
+            except OSError:
+                pass
+            try:
+                op.GetOverlappedResult(True)
+            except OSError:
+                pass
+
+
+@contextmanager
+def _windows_reader():
+    # GENERIC_READ, FILE_FLAG_OVERLAPPED. No output or keyboard collection.
+    with _windows_handle(0x80000000, 0x40000000) as handle:
+        reader = WindowsReader(handle.value)
+        try:
+            yield reader
+        finally:
+            reader.close()
 
 
 def _linux_node():
@@ -308,6 +361,8 @@ def _pattern_summary(groups):
 
 
 def fn_stream():
+    if sys.platform == "win32":
+        return _windows_reader()
     return _verified_fd(_linux_node(), os.O_RDONLY | os.O_NONBLOCK)
 
 
@@ -315,7 +370,9 @@ def fn_sample(fd):
     """Return only the candidate byte and a fingerprint of the fixed fields."""
     buf = bytearray(33)
     try:
-        n = os.readv(fd, [buf])
+        n = fd.read_into(buf) if sys.platform == "win32" else os.readv(fd, [buf])
+        if n is None:
+            return None
         if not n:
             raise OSError('Lyra bağlantısı kesildi')
         if buf[0] != 15:

@@ -108,6 +108,7 @@ class App:
         self.root=root
         self.io=io
         self.fn_fd=None
+        self.fn_poll=None
         self._font_family=_ui_font(root)
         self.theme_path=FILE.with_name('theme.txt')
         self.dark=True
@@ -121,7 +122,7 @@ class App:
         self.applied=False
         self.brush=0
         self.p=PRESETS[0]
-        root.title('Lyra RGB 0.4.0 · Yön düzeltmesi' if sys.platform=='linux' else 'Lyra RGB 0.4.0')
+        root.title('Lyra RGB 0.5.0')
         root.resizable(True,True)
         self.boxes=[]
         self.body=root
@@ -164,7 +165,7 @@ class App:
         self.readback=ttk.Label(summary,style='Dim.TLabel')
         self.readback.pack(side='right')
         history=row((0,2))
-        if sys.platform=='linux':
+        if sys.platform in ('linux','win32'):
             self.fn_button=button(history,'Fn takibi',self.check_fn)
         self.last_sent=ttk.Label(history,style='Dim.TLabel',text='Bu oturumda henüz ayar gönderilmedi.')
         self.last_sent.pack(side='left')
@@ -404,11 +405,16 @@ class App:
 
     def stop_fn(self, reason='Fn takibi kapalı'):
         if self.fn_fd is not None:
-            self.root.tk.deletefilehandler(self.fn_fd)
+            if sys.platform=='win32':
+                if self.fn_poll is not None:
+                    self.root.after_cancel(self.fn_poll)
+                    self.fn_poll=None
+            else:
+                self.root.tk.deletefilehandler(self.fn_fd)
             self.fn_fd=None
             self.fn_context.__exit__(None,None,None)
         self.readback['text']=reason
-        if sys.platform=='linux':
+        if sys.platform in ('linux','win32'):
             self.fn_button['text']='Fn takibi'
 
     def display_level(self,level):
@@ -469,13 +475,22 @@ class App:
             except (OSError,ValueError) as exc:
                 failed(str(exc))
 
+        def poll_windows():
+            self.fn_poll=None
+            receive(self.fn_fd,None)
+            if self.fn_fd is not None:
+                self.fn_poll=self.root.after(25,poll_windows)
+
         def start():
             nonlocal timer
             begin.destroy()
             try:
                 self.fn_context=fn_stream()
                 self.fn_fd=self.fn_context.__enter__()
-                self.root.tk.createfilehandler(self.fn_fd,tk.READABLE,receive)
+                if sys.platform=='win32':
+                    self.fn_poll=self.root.after(0,poll_windows)
+                else:
+                    self.root.tk.createfilehandler(self.fn_fd,tk.READABLE,receive)
             except (OSError,tk.TclError) as exc:
                 failed(str(exc))
                 return
@@ -680,9 +695,28 @@ def test(root):
         assert not m.saved and fake_host.bindings=={} and calls==before
         app.tabs.select(0)
         root.update()
-        if sys.platform=='linux':
+        if sys.platform in ('linux','win32'):
             from contextlib import nullcontext
-            r,w=os.pipe()
+            if sys.platform=='win32':
+                from collections import deque
+                class FakeReader:
+                    def __init__(self):
+                        self.queue=deque()
+                    def read_into(self,buf):
+                        if not self.queue:
+                            return None
+                        buf[:32]=self.queue.popleft()
+                        return 32
+                r=FakeReader()
+            else:
+                r,w=os.pipe()
+            def feed(level):
+                report=bytes([15])+bytes(9)+bytes([level])+bytes(21)
+                if sys.platform=='win32':
+                    r.queue.append(report)
+                    root.after(35)
+                else:
+                    os.write(w,report)
             try:
                 with patch('device.fn_stream',return_value=nullcontext(r)):
                     app.preview((9,0,2,2,7))
@@ -692,15 +726,15 @@ def test(root):
                         next(x for x in dialog.winfo_children() if x.cget('text')==title).invoke()
                     click('Başlat')
                     for level in (3,4,3,2,1,0,1,2):
-                        os.write(w,bytes([15])+bytes(9)+bytes([level])+bytes(21))
+                        feed(level)
                         root.update()
                     click('Kapat')
-                    os.write(w,bytes([15])+bytes(9)+bytes([3])+bytes(21))
+                    feed(3)
                     root.update()
                     assert app.p==(9,0,3,2,7) and '%75' in app.readback['text']
                     for level in (0,1,2,3,4):
                         app.preview((9,1,2,2,7))
-                        os.write(w,bytes([15])+bytes(9)+bytes([level])+bytes(21))
+                        feed(level)
                         root.update()
                         assert app.p==app.canvas._p==(9,1,level,2,7)
                         assert app.controls[2].get()==f'%{25*level}'
@@ -710,8 +744,9 @@ def test(root):
                     app.stop_fn()
                     assert calls==before
             finally:
-                os.close(r)
-                os.close(w)
+                if sys.platform=='linux':
+                    os.close(r)
+                    os.close(w)
         app.preview((9,1,4,2,7))
         app.base.current(0)
         def choose(text):

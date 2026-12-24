@@ -8,7 +8,7 @@ import tempfile
 
 BASE = Path(__file__).resolve().parent
 BUILD = BASE / ".build"
-EXE = BASE / "dist" / "0.4.0" / "LyraRGB.exe"
+EXE = BASE / "dist" / "0.5.0" / "LyraRGB.exe"
 
 
 def main():
